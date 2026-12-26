@@ -1,0 +1,10 @@
+[configuration]
+
+entry_symbol = "two_voip_library_init"
+compatibility_minimum = "4.6.0"
+reloadable = false
+
+[libraries]
+
+windows.debug.x86_64 = "libs/libtwovoip.windows.template_debug.x86_64.dll"
+windows.release.x86_64 = "libs/libtwovoip.windows.template_release.x86_64.dll"

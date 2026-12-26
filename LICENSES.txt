@@ -1,0 +1,6 @@
+В игре используются:
+
+Godot Engine 4.8, лицензия MIT. Copyright (c) 2014-present Godot Engine contributors, Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur. https://godotengine.org/license
+GodotSteam, лицензия MIT. addons/godotsteam/license.md
+TwoVoip (Opus, WebRTC Audio Processing, SpeexDSP), лицензия MIT. addons/twovoip/LICENSE.txt
+Steamworks SDK Redistributable, Copyright (c) Valve Corporation.
