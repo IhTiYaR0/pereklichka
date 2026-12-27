@@ -11,6 +11,7 @@ func _initialize() -> void:
 	role = OS.get_cmdline_user_args()[0]
 	main = load("res://scenes/main.tscn").instantiate()
 	main.settings_path = ""
+	main.mode = "camp"
 	main.force_rule = "none"
 	root.add_child(main)
 	_run.call_deferred()

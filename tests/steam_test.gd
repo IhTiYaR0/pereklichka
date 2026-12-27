@@ -28,6 +28,7 @@ func until(cond: Callable, limit: float) -> bool:
 func _run() -> void:
 	main = load("res://scenes/main.tscn").instantiate()
 	main.settings_path = ""
+	main.mode = "camp"
 	root.add_child(main)
 	main.steam.failed.connect(func(t): error = t)
 	main.join_game("12")

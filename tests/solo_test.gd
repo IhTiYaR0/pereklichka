@@ -10,6 +10,7 @@ func _initialize() -> void:
 	pass
 	main = load("res://scenes/main.tscn").instantiate()
 	main.settings_path = ""
+	main.mode = "camp"
 	main.force_rule = "none"
 	main.grab_mouse = false
 	# Настоящие клавиатура и мышь не должны влиять на проверку, и наоборот
@@ -40,7 +41,7 @@ func shot(file: String) -> void:
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	seed(int(args[1]) if args.size() > 1 else 5)
-	for action in ["forward", "back", "left", "right", "run", "crouch", "jump", "use", "shout", "mic_mute", "talk"]:
+	for action in ["forward", "back", "left", "right", "run", "crouch", "jump", "use", "throw", "journal", "shout", "mic_mute", "talk"]:
 		InputMap.action_erase_events(action)
 	await wait(0.5)
 	await shot("menu.png")

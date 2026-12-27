@@ -14,6 +14,9 @@ enum Calib { OFF, SILENCE, SPEECH }
 const FRAME_TIME := Codec.FRAME_TIME
 const NORMAL := 0.4
 const SHOUT_DB := 14.0          # крик громче обычной речи на столько дБ
+const WHISPER_DB := 8.0         # настолько тише обычной речи: шёпот, монстру его не слышно
+const GAP := 6.0                # обычная речь всегда громче порога хотя бы на столько
+const LEARN := 150              # первые 3 с речи к голосу привыкаем быстро, потом медленно
 const HYSTERESIS := 4.0         # закрываемся чуть ниже порога, чтобы голос не рвался
 const OPEN_FRAMES := 3          # щелчок короче 60 мс не считается голосом
 const PREROLL := 6              # столько дошлём из начала слова, до открытия
@@ -23,7 +26,7 @@ const TARGET_DB := -21.0        # к такой громкости привод�
 const SILENCE_TIME := 2.5
 const SPEECH_TIME := 4.0
 
-var threshold_db := -40.0
+var threshold_db := -38.0
 var normal_db := -26.0
 var mode := Mode.BY_VOICE
 var muted := false
@@ -35,7 +38,11 @@ var echo_cancel := true:        # не ловить друзей и игру и�
 	set(v):
 		echo_cancel = v
 		_configure()
-var tuned := false              # настроен вручную; иначе подстраивается сам
+var tuned := false:             # настроен вручную; иначе подстраивается сам
+	set(v):
+		if tuned and not v:
+			_heard = 0                # подстраиваемся заново
+		tuned = v
 var level_db := -100.0          # что слышно прямо сейчас, для шкалы
 var loudness := 0.0
 var is_open := false
@@ -49,6 +56,8 @@ var _gain := 1.0
 var _noise := -60.0
 var _steady := 0                 # сколько подряд слышен ровный голос
 var _above := 0
+var _slow := -100.0              # громкость без скачков от «п» и «т»
+var _heard := -1                 # сколько кусочков речи уже учли
 var _hold := 0.0
 var _target := 0.0
 var _preroll: Array[PackedVector2Array] = []
@@ -95,6 +104,7 @@ func set_device(device: String) -> void:
 	AudioServer.set_input_device_active(false)
 	AudioServer.input_device = device
 	AudioServer.set_input_device_active(true)
+	_heard = mini(_heard, 0)          # у другого микрофона своя громкость
 	_make_cleaner()
 
 
@@ -143,11 +153,17 @@ func process_frame(samples: PackedVector2Array) -> void:
 			_said.append(samples)
 		_calibrate()
 		return
+	_settle()
 	if not tuned:
 		_tune_itself()
+	elif level_db >= threshold_db and is_open:
+		_learn()
 	var was_open := is_open
 	_update_gate()
-	_target = loudness_from_db(level_db) if is_open else 0.0
+	_slow = level_db if is_open and not was_open else lerpf(_slow, level_db, 0.25)
+	_target = 0.0
+	if is_open:                       # шёпот слышат друзья рядом, но не монстр
+		_target = 0.02 if _slow < normal_db - WHISPER_DB else loudness_from_db(_slow)
 	if is_open:
 		if not was_open:
 			if _encoder:
@@ -166,6 +182,25 @@ func process_frame(samples: PackedVector2Array) -> void:
 			_preroll.pop_front()
 
 
+## Обычная речь не бывает тише порога. Если записано так, любой звук выше порога считался бы криком.
+func _settle() -> void:
+	if _heard < 0:
+		_heard = 0 if normal_db == -26.0 else LEARN
+	if normal_db < threshold_db + GAP:
+		normal_db = threshold_db + GAP
+		_heard = 0
+
+
+## Привыкаем к голосу. Сначала быстро, потом медленно и по громкой четверти речи:
+## иначе после минуты шёпота он сам стал бы «обычной речью».
+func _learn() -> void:
+	_heard += 1
+	if _heard < LEARN:
+		normal_db += (level_db - normal_db) * (0.012 if level_db < normal_db else 0.02)
+	else:
+		normal_db += 0.006 if level_db > normal_db else -0.0015
+
+
 ## Пока игрок не нажал «Настроить», порог и обычная громкость находятся сами.
 ## Голосом считаем только звук дольше 0,2 с: стук и шорох не сбивают.
 func _tune_itself() -> void:
@@ -173,11 +208,12 @@ func _tune_itself() -> void:
 		return
 	_steady = mini(_steady + 1, 25) if level_db > _noise + 18.0 else maxi(_steady - 2, 0)
 	if _steady >= 10:
-		normal_db += (level_db - normal_db) * (0.012 if level_db < normal_db else 0.02)
+		if level_db > _noise + 18.0:              # паузы между словами не речь
+			_learn()
 	elif _steady == 0:
 		_noise = lerpf(_noise, level_db, 0.05 if level_db < _noise else 0.004)
 	normal_db = clampf(normal_db, -48.0, -12.0)
-	threshold_db = clampf(maxf(_noise + 12.0, normal_db - 18.0), -60.0, -34.0)
+	threshold_db = clampf(maxf(_noise + 14.0, normal_db - 16.0), -58.0, -32.0)
 
 
 func _update_gate() -> void:
@@ -216,7 +252,7 @@ func _send(samples: PackedVector2Array, flags: int) -> void:
 	out.resize(samples.size())
 	for i in samples.size():
 		out[i] = samples[i] * (from + step * i)
-	var loud := loudness_from_db(level_db)
+	var loud := loudness_from_db(_slow)
 	var data := Codec.encode(_encoder, out, loud, flags)
 	if data.size():
 		voice.emit(data, loud)
@@ -240,7 +276,7 @@ func loudness_from_db(db: float) -> float:
 
 func loudness_name() -> String:
 	if loudness < 0.03:
-		return "Тишина"
+		return "Шёпот" if is_open else "Тишина"
 	if loudness < 0.25:
 		return "Шёпот"
 	return "Речь" if loudness < 0.7 else "Крик"
@@ -290,8 +326,9 @@ func _finish_calibration() -> void:
 		return
 	normal_db = clampf(_percentile(words, 0.6), -55.0, -12.0)
 	# Порог выше шума, но ниже обычной речи, чтобы проходил и шёпот
-	threshold_db = clampf(minf(noise + 8.0, normal_db - 6.0), -70.0, -18.0)
+	threshold_db = clampf(minf(maxf(noise + 10.0, normal_db - 16.0), normal_db - GAP), -62.0, -18.0)
 	tuned = true
+	_heard = LEARN
 	_cut_name(noise + 6.0)
 	if normal_db - noise < 14.0:
 		calibrated.emit(true, "Готово, но вокруг шумно: шёпот может не пройти")

@@ -21,6 +21,7 @@ func _run() -> void:
 	seed(int(OS.get_cmdline_user_args()[0]))
 	main = load("res://scenes/main.tscn").instantiate()
 	main.settings_path = ""
+	main.mode = "camp"
 	main.grab_mouse = false
 	root.add_child(main)
 	await process_frame

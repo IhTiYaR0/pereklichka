@@ -36,6 +36,8 @@ var _radius := 5.0
 func _ready() -> void:
 	_flat = AudioStreamPlayer.new()
 	_spatial = AudioStreamPlayer3D.new()
+	_spatial.set_meta("voice", true)              # за стеной голос глуше, см. acoustics.gd
+	_spatial.add_to_group("heard")
 	_spatial.attenuation_filter_cutoff_hz = 5000   # издалека чуть глуше
 	_spatial.attenuation_filter_db = -14.0
 	_spatial.max_db = 0.0

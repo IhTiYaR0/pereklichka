@@ -179,55 +179,121 @@ S, C, T = math.sin, math.cos, math.tau
 LR = (("L", 1), ("R", -1))
 
 
-def step(p, half, duty, lift, toe=26):
-    """Стопа: стоит и уезжает назад, потом переносится вперёд."""
-    p %= 1
-    if p < duty:
-        k = p / duty; y = -half + 2 * half * k; up = max(0, (k - .7) / .3)
-        return Vector((0, y, up * .05)), -14 * max(0, 1 - k * 5) + toe * up
+# Стопа. Ось вращения: пятка при касании, носок при отрыве. Лодыжка едет за ней, поэтому нога не скользит
+HEEL, TOE = Vector((0, .055, -.112)), Vector((0, -.135, -.095))
+
+
+def about(pivot, deg):
+    return pivot - rot(x=deg) @ pivot
+
+
+def step(p, half, duty, lift, strike=18, off=42, reach=.0):
+    """Сдвиг лодыжки и наклон стопы. Стоит: пятка, вся стопа, носок. Потом нога складывается и выносится вперёд."""
+    p %= 1; n = p / duty
+    if n < 1:
+        y = -half + 2 * half * n
+        if n < .16: a = -strike * (1 - smooth(0, .16, n)); d = about(HEEL, a)
+        else: a = off * smooth(.55, 1, n) ** 1.35; d = about(TOE, a)
+        return Vector((0, y, 0)) + d, a
     k = (p - duty) / (1 - duty)
-    return Vector((0, half - 2 * half * smooth(0, 1, k), .05 * (1 - k) + lift * S(math.pi * k))), toe * (1 - k) + 22 * S(math.pi * k) - 14 * k
+    a0, a1 = off, -strike
+    a = a0 + (a1 - a0) * smooth(.12, .92, k) + 12 * S(math.pi * k)
+    start, end = Vector((0, half, 0)) + about(TOE, a0), Vector((0, -half, 0)) + about(HEEL, a1)
+    e = k + .10 * S(math.pi * 2 * k) * -1                                    # сперва подбирает, потом выносит быстро
+    pos = start.lerp(end, e); pos.z += lift * S(math.pi * min(1, k * 1.15) ** .8) * (1 - .25 * k); pos.y -= reach * S(math.pi * k)
+    return pos, a
+
+
+LEG = {s: ((J[f"shin.{s}"] - J[f"hip.{s}"]).length + (J[f"foot.{s}"] - J[f"shin.{s}"]).length) for s in "LR"}
+
+
+def height(feet, y, bend_):
+    """На какой высоте таз, чтобы опорные ноги были почти прямыми. bend_: 1 прямая, меньше: согнутая."""
+    best = 9
+    for s in "LR":
+        pos, _, load = feet[s]
+        g = J[f"foot.{s}"] + pos; h = J[f"hip.{s}"]; L = LEG[s] * bend_
+        flat = math.hypot(g.x - h.x, g.y - h.y - y); z = g.z + math.sqrt(max(.01, L * L - flat * flat)) - h.z
+        best = min(best, z + (1 - load) * .25)
+    return best
+
+
+def cycle(name, count, half, duty, lift, bend_, **kw):
+    """Высоту таза считаем на весь круг заранее и сглаживаем, чтобы тело плыло, а не дёргалось."""
+    N = 60; zs = []
+    for i in range(N):
+        p = i / N; feet = {}
+        for s, o in (("L", 0), ("R", .5)):
+            q = (p + o) % 1; feet[s] = (*step(q, half, duty, lift, **kw), 1 if q < duty else 0)
+        zs.append(height(feet, 0, bend_) if feet["L"][2] + feet["R"][2] else np.nan)
+    hard = np.array(zs); air = np.isnan(hard); at = np.arange(N * 3); all_ = np.tile(hard, 3)      # в полёте высоту берём между шагами
+    hard = np.interp(at, at[~np.isnan(all_)], all_[~np.isnan(all_)])[N:2 * N]; z = hard.copy()
+    for _ in range(9): z = (np.roll(z, 1) + 2 * z + np.roll(z, -1)) / 4
+    z -= max(0, (z - hard)[~air].max())                                             # ниже предела: стоящая нога всегда достаёт до земли
+    return lambda p: float(np.interp((p % 1) * N, range(N + 1), list(z) + [z[0]]))
+
+
+def arm_swing(q, p, fwd, back, elbow, more, out, inward=6):
+    """Рука идёт против ноги: назад дальше, чем вперёд, локоть сгибается впереди. Кисть чуть опаздывает."""
+    for s, k in LR:
+        w = -k * C(T * (p - .02)); late = -k * C(T * (p - .09)); f = fwd if w > 0 else back
+        q[f"clav.{s}"] = rot(z=k * 3 * w, y=-k * 2)
+        q[f"arm.{s}"] = hang(s, w * f, out, inward)
+        q[f"fore.{s}"] = bend(s, elbow + more * (late * .5 + .5))
+        q[f"hand.{s}"] = bend(s, 4 + 5 * late)
 
 
 def idle(p):
-    """Стоит, ежится от холода, оглядывается."""
-    br, sway = S(T * p * 3), S(T * p); look = 24 * S(T * p) * (1 if S(T * p) > 0 else .7)
-    q = {"pelvis": rot(y=1.2 * sway), "spine1": rot(x=3 + br * .5), "chest": rot(x=5 + br, z=look * .15), "neck": rot(x=4, z=look * .3), "head": rot(x=-6, z=look * .55)}
+    """Стоит свободно: вес на одной ноге, дышит, изредка оглядывается и переминается."""
+    br, sway = S(T * p * 4), S(T * p)
+    look = 26 * (smooth(.10, .20, p) - smooth(.34, .44, p)) - 22 * (smooth(.58, .68, p) - smooth(.82, .92, p))
+    feet = {"L": (Vector((.012, -.045, 0)), 0), "R": (Vector((-.022, .035, 0)), 0)}
+    side = .018 + .012 * sway
+    q = {"pelvis": rot(x=-1, y=-2.2 - 1.2 * sway, z=-3), "spine1": rot(x=1.5 + br * .4, y=1.5 + .8 * sway), "chest": rot(x=2 + br * .9, y=.8, z=look * .16 + 2), "neck": rot(x=2, z=look * .30), "head": rot(x=-1.5 + 3 * abs(look) / 26, z=look * .54)}
     for s, k in LR:
-        q[f"clav.{s}"] = rot(y=-k * (4 + br)); q[f"arm.{s}"] = hang(s, 6 + 1.5 * br, 5); q[f"fore.{s}"] = bend(s, 24 + 2 * br); q[f"hand.{s}"] = bend(s, 8)
-    return q, Vector((.015 * sway, 0, -.02 + .003 * br)), {"L": (Vector((.01, -.05, 0)), 0), "R": (Vector((-.01, .05, 0)), 0)}
+        q[f"clav.{s}"] = rot(y=-k * (1.5 + br * .9)); q[f"arm.{s}"] = hang(s, 2 + k * 2 + br, 3.5 + .5 * br, 8); q[f"fore.{s}"] = bend(s, 13 + 1.5 * br + 2 * k); q[f"hand.{s}"] = bend(s, 6)
+    z = height({s: (*feet[s], 1) for s in "LR"}, 0, .992)
+    return q, Vector((side, 0, z + .002 * br)), feet
 
 
-def gait(p, half, duty, lift, lean, swing, elbow, drop, bob, twist):
-    w = C(T * p)                             # +1: левая нога впереди
-    q = {"pelvis": rot(x=lean * .4, y=3 * S(T * p), z=-twist * w), "spine1": rot(x=lean * .3, z=twist * .8 * w), "chest": rot(x=lean * .4, z=twist * 1.1 * w),
-         "neck": rot(x=-lean * .3), "head": rot(x=-lean * .6, z=-twist * .8 * w)}
-    for s, k in LR:
-        q[f"arm.{s}"] = hang(s, 4 - k * w * swing, 5); q[f"fore.{s}"] = bend(s, elbow - k * w * elbow * .35); q[f"hand.{s}"] = bend(s, 8)
-    return q, Vector((-.018 * S(T * p), 0, drop + bob * C(2 * T * p - 1.2))), {"L": step(p, half, duty, lift), "R": step(p + .5, half, duty, lift)}
+def gait(p, way, half, duty, lift, lean, twist, tip, arms, sway=.022, **kw):
+    w = C(T * p); m = S(T * p)                                                # w: +1 левая нога впереди, m: +1 опора на левой
+    feet = {"L": step(p, half, duty, lift, **kw), "R": step(p + .5, half, duty, lift, **kw)}
+    q = {"pelvis": rot(x=lean * .35, y=-tip * S(T * p + .5), z=-twist * w), "spine1": rot(x=lean * .30, y=tip * .7 * S(T * p + .5), z=twist * .9 * w), "chest": rot(x=lean * .35 + 1.0 * C(2 * T * p + .6), y=tip * .45 * S(T * p + .5), z=twist * 1.15 * w),
+         "neck": rot(x=-lean * .35, z=-twist * .5 * w), "head": rot(x=-lean * .55 - .8 * C(2 * T * p + .6), z=-twist * .5 * w)}
+    arm_swing(q, p, *arms)
+    return q, Vector((sway * m, 0, way(p))), feet
+
+
+WALKZ = cycle("walk", 0, .36, .58, .035, .998)
+RUNZ = cycle("run", 0, .50, .34, .16, .975, strike=6, off=52)
+SNEAKZ = cycle("sneak", 0, .27, .66, .07, .845, strike=4, off=34)
 
 
 def walk(p):
-    return gait(p, .40, .5, .09, 10, 26, 30, -.055, .018, 7)
+    return gait(p, WALKZ, .36, .58, .035, 5, 6, 3.4, (18, 26, 12, 17, 4), .026)
 
 
 def run(p):
-    return gait(p, .52, .34, .24, 22, 48, 82, -.075, .035, 11)
+    q, m, f = gait(p, lambda x: RUNZ(x) + .030 * max(0, -C(2 * T * (x - .17))), .50, .34, .16, 13, 9, 3, (20, 48, 88, 16, 9, 14), .012, strike=6, off=52, reach=.05)
+    return q, m, f
 
 
 def crouch(p):
-    br = S(T * p)
-    q = {"pelvis": rot(x=18), "spine1": rot(x=16 + br), "chest": rot(x=14 + br, z=10 * S(T * p)), "neck": rot(x=-14), "head": rot(x=-26, z=16 * S(T * p))}
-    for s, k in LR:
-        q[f"arm.{s}"] = hang(s, 34, 12); q[f"fore.{s}"] = bend(s, 62); q[f"hand.{s}"] = bend(s, 6)
-    return q, Vector((0, .06, -.33 + .004 * br)), {"L": (Vector((.03, -.17, 0)), 0), "R": (Vector((-.03, .17, 0)), 18)}
+    """Присел и слушает: одно колено ниже, руки на бедре и у земли."""
+    br, look = S(T * p * 3), 18 * S(T * p)
+    q = {"pelvis": rot(x=14, z=4), "spine1": rot(x=13 + br * .6), "chest": rot(x=11 + br, z=look * .25), "neck": rot(x=-10, z=look * .25), "head": rot(x=-20, z=look * .5)}
+    q["arm.L"], q["fore.L"], q["hand.L"] = hang("L", 40, 8, 10), bend("L", 48), bend("L", 10)
+    q["arm.R"], q["fore.R"], q["hand.R"] = hang("R", 26, 10, 10), bend("R", 40), bend("R", 6)
+    f = {"L": (Vector((.035, -.20, 0)), 0), "R": (Vector((-.04, .20, 0)) + about(TOE, 34), 34)}
+    return q, Vector((.01, .03, -.40 + .004 * br)), f
 
 
 def sneak(p):
-    q, m, f = gait(p, .30, .6, .11, 40, 14, 58, -.29, .012, 6)
+    q, m, f = gait(p, SNEAKZ, .27, .66, .07, 24, 5, 3, (12, 14, 38, 12, 8, 10), .03, strike=4, off=34)
     for s, k in LR:
-        q[f"arm.{s}"] = hang(s, 30 - k * C(T * p) * 10, 13)
-    q["neck"], q["head"] = rot(x=-14), rot(x=-24)
+        q[f"arm.{s}"] = hang(s, 16 - k * C(T * p) * 9, 9, 10)
+    q["neck"], q["head"] = rot(x=-9), rot(x=-15)
     return q, m, f
 
 
@@ -278,7 +344,7 @@ def jump(p):
     return q, Vector((0, 0, .02)), {"L": (Vector((.02, -.2, .30)), 8), "R": (Vector((-.02, .14, .20)), 34)}
 
 
-ACTIONS = [("idle", 120, idle), ("walk", 15, walk), ("run", 16, run), ("crouch", 90, crouch), ("sneak", 20, sneak), ("sit", 90, sit), ("lie", 120, lie), ("carried", 24, carried), ("grabbed", 30, grabbed), ("jump", 20, jump)]
+ACTIONS = [("idle", 300, idle), ("walk", 30, walk), ("run", 24, run), ("crouch", 90, crouch), ("sneak", 30, sneak), ("sit", 90, sit), ("lie", 120, lie), ("carried", 24, carried), ("grabbed", 30, grabbed), ("jump", 20, jump)]
 for a in ACTIONS:
     bake(*a)
 for pb in arm.pose.bones:

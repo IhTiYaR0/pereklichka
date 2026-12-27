@@ -51,6 +51,7 @@ func _run() -> void:
 	seed(3)
 	main = load("res://scenes/main.tscn").instantiate()
 	main.settings_path = ""
+	main.mode = "camp"
 	main.force_rule = "none"
 	main.grab_mouse = false
 	root.add_child(main)

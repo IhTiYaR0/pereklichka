@@ -5,7 +5,6 @@ extends Node3D
 const Look = preload("res://scripts/look.gd")
 const PlayerBody = preload("res://scripts/player_body.gd")
 const Sfx = preload("res://scripts/sfx.gd")
-const Camp = preload("res://scripts/camp.gd")
 const NavGrid = preload("res://scripts/nav_grid.gd")
 const RollCall = preload("res://scripts/roll_call.gd")
 
@@ -14,18 +13,22 @@ const SPAWN := Vector3(0, 0, 90)
 const GATE := Vector3(0, 0, -HALF)
 const GATE_WIDTH := 6.0
 const CAR := Vector3(7.5, 0, 83)
-const WAVE_SPEED := 13.0
+const WAVE_SPEED := 13.0       # на станции с той же скоростью бежит и свет, см. pulses.gd
 const MAX_WAVES := 32
 
 # Цвета волн в порядке main.Kind: шаги, голос, монстр, предмет, ворота, громкоговоритель
 const WAVE_COLORS: Array[Color] = [
 	Color(0.25, 0.42, 0.75), Color(0.45, 0.72, 1.0), Color(1.0, 0.08, 0.05),
-	Color(1.0, 0.7, 0.15), Color(0.2, 1.0, 0.4), Color(0.95, 0.85, 0.6),
+	Color(1.0, 0.7, 0.15), Color(0.2, 1.0, 0.4), Color(0.95, 0.85, 0.6), Color(0.55, 0.75, 0.8),
 ]
 
 const DAY_FOG := Color(0.17, 0.225, 0.25)
 const NIGHT_FOG := Color(0.002, 0.003, 0.005)
 
+var Camp: GDScript = preload("res://scripts/camp.gd")      # план места
+var spawn := SPAWN
+var tree_far := 62.0
+var base_y := 0.0             # дом на холме: всё, что строим, поднимаем на столько
 var item_pos: Array[Vector3] = []          # где лежат вещи
 var night := {}                            # кого ищем сейчас и что где лежит, см. roll_call.gd
 var rounds: Array = []                     # все имена этой ночи
@@ -45,6 +48,7 @@ var _env: Environment
 var _sun: DirectionalLight3D
 var _waves: Array[Dictionary] = []
 var _wave_mat: ShaderMaterial
+var pulses: Node3D           # звук светом, см. pulses.gd. Есть только на станции
 var wave_materials: Array[ShaderMaterial] = []   # все, кому нужны волны: слой и монстр
 var _mist_mat: ShaderMaterial
 var _mist: MeshInstance3D
@@ -68,6 +72,7 @@ func build(world_seed: int, saved: Array = []) -> void:
 	_build_wave_layer()
 	_build_ground_and_fence()
 	_build_camp(world_seed, saved)
+	_build_car()
 	_build_trees(rng)
 	_build_undergrowth(rng)
 	_build_ambience()
@@ -177,7 +182,9 @@ func _build_wave_layer() -> void:
 func add_wave(pos: Vector3, radius: float, kind: int) -> void:
 	if _waves.size() >= MAX_WAVES:
 		_waves.pop_front()
-	_waves.append({"pos": pos, "r": 0.0, "max": radius, "color": WAVE_COLORS[kind]})
+	_waves.append({"pos": pos, "r": 0.0, "max": radius, "color": WAVE_COLORS[kind], "kind": kind})
+	if pulses:
+		pulses.add(pos, radius, kind)
 	var sound := _wave_sound(pos, radius, kind)
 	if not sound:
 		return
@@ -187,9 +194,10 @@ func add_wave(pos: Vector3, radius: float, kind: int) -> void:
 	a.max_distance = radius * 1.5
 	a.unit_size = minf(radius * 0.2, 5.0)
 	a.max_db = -6.0          # даже вплотную не оглушает
-	a.pitch_scale = randf_range(0.9, 1.1) * (0.62 if kind == 2 and radius < 25.0 else 1.0)
+	a.pitch_scale = randf_range(0.95, 1.05) * (0.72 if kind == 2 and radius < 25.0 else 1.0)
 	add_child(a)
 	a.global_position = pos
+	_hear(a)
 	a.finished.connect(a.queue_free)
 	a.play()
 
@@ -197,11 +205,16 @@ func add_wave(pos: Vector3, radius: float, kind: int) -> void:
 ## Чем звучит волна: номера как в main.Kind.
 func _wave_sound(pos: Vector3, radius: float, kind: int) -> AudioStreamWAV:
 	match kind:
-		0: return Sfx.pick("step_wood" if _is_indoors(pos) else "step_leaf", 4)
-		2: return Sfx.get_sound("growl") if radius >= 25.0 else Sfx.pick("step_leaf", 4)
+		0: return Sfx.pick(step_kind(pos), 8)
+		2: return Sfx.get_sound("growl") if radius >= 25.0 else Sfx.pick(step_kind(pos), 8)
 		3: return Sfx.get_sound("beep")
 		4: return Sfx.get_sound("gate")
 	return null
+
+
+## Чем звучит шаг здесь.
+func step_kind(pos: Vector3) -> String:
+	return "step_wood" if _is_indoors(pos) else "step_leaf"
 
 
 func _is_indoors(pos: Vector3) -> bool:
@@ -236,6 +249,13 @@ func _loop_at(name_: String, pos: Vector3, volume: float, far: float) -> void:
 	a.play(randf() * 4.0)
 
 
+## Эхо комнаты и стены между звуком и игроком: acoustics.gd.
+func _hear(a: AudioStreamPlayer3D) -> void:
+	var m = get("main")
+	if m and m.acoustics:
+		m.acoustics.hear(a)
+
+
 func _player_at(stream: AudioStream, pos: Vector3, volume: float, far: float) -> AudioStreamPlayer3D:
 	var a := AudioStreamPlayer3D.new()
 	a.stream = stream
@@ -246,6 +266,7 @@ func _player_at(stream: AudioStream, pos: Vector3, volume: float, far: float) ->
 	a.max_distance = far
 	add_child(a)
 	a.position = pos
+	_hear(a)
 	return a
 
 
@@ -296,7 +317,7 @@ func announce(clips: Array, on_text: Callable) -> void:
 ## Проигрывает запись у одного столба и пускает от него волну. Возвращает длину, с.
 func speak_at(i: int, clip: String) -> float:
 	var at: Vector3 = Camp.SPEAKERS[i] + Vector3.UP * 5.2
-	add_wave(at, 42.0, WAVE_COLORS.size() - 1)
+	add_wave(at, 42.0, 5)
 	var path := "res://assets/voice/%s.wav" % clip
 	if not _clips.has(path) and FileAccess.file_exists(path):
 		_clips[path] = AudioStreamWAV.load_from_file(path)
@@ -328,7 +349,7 @@ func _process(delta: float) -> void:
 		var c: Color = w.color
 		data.append(Vector4(w.pos.x, w.pos.y, w.pos.z, w.r))
 		colors.append(Vector4(c.r, c.g, c.b, 1.0 - w.r / w.max))
-	var count := data.size()
+	var count := 0 if pulses else data.size()       # на станции волн нет, там звук просто освещает
 	data.resize(MAX_WAVES)
 	colors.resize(MAX_WAVES)
 	for m in wave_materials:
@@ -371,8 +392,44 @@ func _box(parent: Node3D, size: Vector3, pos: Vector3, skin: String, solid := tr
 		if pos.y - size.y / 2.0 < 2.7 and pos.y + size.y / 2.0 > 0.1:
 			nav.block_rect(Rect2(pos.x - size.x / 2.0, pos.z - size.z / 2.0, size.x, size.z))
 	parent.add_child(node)
-	node.position = pos
+	node.position = pos + Vector3.UP * base_y
 	return node
+
+
+## Сделать предмет твёрдым по его форме. exact: по каждой доске, иначе коробкой. Мелочь и то, что лежит на полу, пропускаем.
+func solidify(m: MeshInstance3D, exact := true, block := true) -> void:
+	if not m.mesh:
+		return
+	var box := m.transform * m.get_aabb()
+	var ground := base_y if base_y != 0.0 else height(box.get_center().x, box.get_center().z)
+	var low := box.position.y - ground
+	var high := box.end.y - ground
+	if high < 0.30 or low > 2.4 or box.size[box.size.max_axis_index()] < 0.24:
+		return
+	var body := StaticBody3D.new()
+	var shape := CollisionShape3D.new()
+	if exact:
+		if not _solid.has(m.mesh):
+			_solid[m.mesh] = m.mesh.create_trimesh_shape()
+			_solid[m.mesh].backface_collision = true
+		shape.shape = _solid[m.mesh]
+	else:
+		var bs := BoxShape3D.new()
+		bs.size = m.mesh.get_aabb().size.max(Vector3.ONE * 0.04)
+		shape.shape = bs
+		shape.position = m.mesh.get_aabb().get_center()
+	body.add_child(shape)
+	m.add_child(body)
+	if block and low < 1.6:
+		nav.block_turned(m.transform, m.mesh.get_aabb())
+
+
+static var _solid := {}
+
+
+## Высота земли в точке.
+func height(_x: float, _z: float) -> float:
+	return 0.0
 
 
 func _build_ground_and_fence() -> void:
@@ -425,7 +482,7 @@ func open_gate() -> void:
 
 ## Лагерь стоит всегда одинаково, а следы каждую ночь в других местах.
 func _build_camp(world_seed: int, saved: Array) -> void:
-	var camp := Camp.new()
+	var camp = Camp.new()
 	camp.build(self)
 	board = camp.board
 	console = camp.console
@@ -489,13 +546,16 @@ func remove_item(i: int) -> void:
 	_items[i].visible = false
 
 
-func _build_trees(rng: RandomNumberGenerator) -> void:
+func _build_car() -> void:
 	# Старая машина у начала тропы: вы приехали не первыми
 	_box(self, Vector3(1.9, 1.4, 4.5), CAR + Vector3.UP * 0.7, "")
 	var car := MeshInstance3D.new()
 	car.mesh = Look.model("car")
 	add_child(car)
 	car.position = CAR
+
+
+func _build_trees(rng: RandomNumberGenerator) -> void:
 	var kinds := {"pine_a": [], "pine_b": [], "pine_c": [], "dead": []}
 	var body := StaticBody3D.new()
 	add_child(body)
@@ -514,6 +574,9 @@ func _build_trees(rng: RandomNumberGenerator) -> void:
 			var pick := rng.randf()
 			if rng.randf() > 0.88 or _is_reserved(pos):
 				continue
+			pos.y = height(pos.x, pos.z)
+			if _too_steep(pos):
+				continue
 			var kind := "dead" if pick < 0.16 else ("pine_a" if pick < 0.44 else ("pine_b" if pick < 0.72 else "pine_c"))
 			var tilt := Basis(Vector3(cos(turn), 0, sin(turn)), (size - 1.0) * 0.2)
 			kinds[kind].append(Transform3D(tilt * Basis(Vector3.UP, turn).scaled(Vector3.ONE * size), pos))
@@ -523,7 +586,7 @@ func _build_trees(rng: RandomNumberGenerator) -> void:
 			shape.position = pos + Vector3.UP * 2.0
 			nav.block_circle(Vector2(pos.x, pos.z), trunk_shape.radius)
 	for kind: String in kinds:
-		_scatter(kind, kinds[kind], 62.0, true)       # дальше не достаёт даже волна от крика
+		_scatter(kind, kinds[kind], tree_far, true)       # дальше не достаёт даже волна от крика
 
 
 ## Всё, сквозь что можно пройти: молодые ели, папоротник, трава, камни.
@@ -552,12 +615,17 @@ func _grow(rng: RandomNumberGenerator, kind: String, count: int, small: float, b
 		if count > 500 and patches.get_noise_2d(pos.x, pos.z) < rng.randf_range(-0.35, 0.15):
 			continue
 		var at := (mini(int((pos.z + HALF) * k), n - 1) * n + mini(int((pos.x + HALF) * k), n - 1)) * 2
-		if data[at] > on_path or data[at + 1] > 0:
+		if data[at] > on_path or data[at + 1] > 0 or _is_indoors(pos):
 			continue
 		if pos.distance_to(SPAWN) < 3.0 or pos.distance_to(CAR) < 2.6:
 			continue
+		pos.y = height(pos.x, pos.z)
 		spots.append(Transform3D(Basis(Vector3.UP, turn).scaled(Vector3.ONE * size), pos))
 	_scatter(kind, spots, far, shadow)
+
+
+func _too_steep(_pos: Vector3) -> bool:
+	return false
 
 
 func _is_reserved(pos: Vector3) -> bool:

@@ -10,6 +10,7 @@ uniform sampler2D dirt : source_color, filter_linear_mipmap_anisotropic, repeat_
 uniform sampler2D dirt_n : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D mask : filter_linear, repeat_disable;     // r тропинка
 uniform float size = 200.0;
+uniform vec4 hole = vec4(0.0);      // шахта: середина x, z и половины сторон
 varying vec3 world;
 
 float hash(vec2 p) {
@@ -27,6 +28,9 @@ void vertex() {
 }
 
 void fragment() {
+	if (hole.z > 0.0 && abs(world.x - hole.x) < hole.z && abs(world.z - hole.y) < hole.w) {
+		discard;
+	}
 	vec2 a = world.xz / 2.2;
 	vec2 b = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8)) * world.xz / 3.1;
 	float big = noise(world.xz * 0.23) * 0.65 + noise(world.xz * 0.9) * 0.35;

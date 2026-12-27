@@ -1,5 +1,5 @@
 extends RefCounted
-## Звуки игры. Собраны скриптом blender/make_sounds.py, лежат в assets/sound.
+## Звуки игры, лежат в assets/sound. Настоящие записи собирает blender/pack_sounds.py (откуда они: «Звуки.md»), музыку и помехи make_sounds.py.
 ## Чтобы заменить своим, положить WAV с тем же именем.
 
 const DIR := "res://assets/sound/"
@@ -21,6 +21,17 @@ static func get_sound(name: String, loop := false) -> AudioStreamWAV:
 	return _cache[name]
 
 
-## Один из нескольких похожих, чтобы шаги не стучали одинаково.
+static var _last := {}
+
+
+## Один из нескольких похожих. Дважды подряд один и тот же не звучит.
+static func any(name: String, count: int) -> String:
+	var i := randi() % count
+	if count > 1 and i == _last.get(name, -1):
+		i = (i + 1 + randi() % (count - 1)) % count
+	_last[name] = i
+	return "%s_%d" % [name, i]
+
+
 static func pick(name: String, count: int) -> AudioStreamWAV:
-	return get_sound("%s_%d" % [name, randi() % count])
+	return get_sound(any(name, count))

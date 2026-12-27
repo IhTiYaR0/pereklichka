@@ -3,19 +3,29 @@ extends Node
 ## узел есть у каждого игрока всегда. Сервер (хост) решает всё важное.
 
 const World = preload("res://scripts/world.gd")
+const StationWorld = preload("res://scripts/station_world.gd")
+const Story = preload("res://scripts/story.gd")
+const Things = preload("res://scripts/things.gd")
+const Gear = preload("res://scripts/gear.gd")
+const Fear = preload("res://scripts/fear.gd")
+const Other = preload("res://scripts/other.gd")
+const Work = preload("res://scripts/work.gd")
+const Score = preload("res://scripts/score.gd")
+const Acoustics = preload("res://scripts/acoustics.gd")
 const Player = preload("res://scripts/player.gd")
 const Monster = preload("res://scripts/monster.gd")
 const QuietOne = preload("res://scripts/quiet_one.gd")
 const Director = preload("res://scripts/director.gd")
 const Campaign = preload("res://scripts/campaign.gd")
 const Mic = preload("res://scripts/mic.gd")
-const UI = preload("res://scripts/ui.gd")
+const UI = preload("res://scripts/menu.gd")
 const SteamNet = preload("res://scripts/steam_net.gd")
 const VoiceOut = preload("res://scripts/voice_out.gd")
 const Codec = preload("res://scripts/voice_codec.gd")
 
 const PORT := 7777
-const MAX_PLAYERS := 4
+var port := PORT              # проверки играют на разных, чтобы идти разом
+const MAX_PLAYERS := 5
 const REACH := 3.0
 const JOIN_TIMEOUT := 20.0
 const REVIVE_TIME := 4.0
@@ -44,9 +54,10 @@ const GHOST_VOICE := -2       # чужой голос из столба или �
 const SPEAKER_RADIUS := 60.0  # докуда слышно громкоговоритель, м
 const BROKEN_TIME := 60.0     # монстр сорвал громкоговоритель, с
 const SIGNAL_DELAY := 15.0
+const PHANTOM_VOICE := -3     # голос фантома
 const VIA_HEADPHONES := 9     # голос со столба в наушники диктора
 
-enum Kind { STEP, VOICE, MONSTER, ITEM, GATE, SPEAKER }
+enum Kind { STEP, VOICE, MONSTER, ITEM, GATE, SPEAKER, IMPACT }
 
 var my_name := "Игрок"
 var volume := 0.3:         # звуки игры 0..1, на слух монстра не влияет
@@ -57,6 +68,13 @@ var voice_volume := 0.6:   # голоса друзей 0..1
 	set(v):
 		voice_volume = v
 		_set_bus("Voice", v)
+const Graphics = preload("res://scripts/graphics.gd")
+var quality := 1:            # картинка: 0 низкая, 1 средняя, 2 высокая
+	set(v):
+		quality = clampi(v, 0, 2)
+		if is_inside_tree():
+			Graphics.apply(self)
+var sway := 1.0             # насколько качает камеру при ходьбе, 0..1
 var last_ip := ""
 var settings_path := "user://settings.cfg"   # в тестах пусто, чтобы не портить настройки
 var voices := {}           # id -> VoiceOut, 0 = проверка своего голоса
@@ -70,6 +88,15 @@ var _hush := 0.0             # насколько он приглушил мир
 var mic: Node
 var ui: CanvasLayer
 var steam: Node
+var story: Node              # сюжет, есть всегда
+var things: Node             # двери, вещи, записки, есть всегда
+var gear: Node               # роли: рация, лампа, микрофон, план
+var fear: Node               # режиссёр страха
+var work: Node               # дела руками
+var other: Node              # та сторона, куда попадают пойманные
+var acoustics: Node          # эхо комнат и звук за стеной
+var score: Node              # музыка по напряжению
+var mode := "story"          # story: «Скважина», camp: старый лагерь
 var room_code := ""         # код комнаты Steam, пусто при игре без Steam
 var _join_wait := 0.0       # сколько ещё ждать ответа хоста
 var _seq := 0
@@ -90,6 +117,9 @@ var signal_speaker := -1     # где сработает отложенный с
 var signal_at := 0.0
 var _phrases: Array = []     # мои недавние фразы: [[пакеты], ...]
 var _phrase: Array[PackedByteArray] = []
+var _phrase_sum := 0.0
+var _phrase_loud: Array = []     # громкость каждой фразы
+var _phrase_used := {}
 var _lend: Array[PackedByteArray] = []     # фраза, которую сейчас «говорит» монстр
 var _lend_time := 0.0
 var _lend_wave := 0.0
@@ -128,6 +158,38 @@ func _ready() -> void:
 	steam.opened.connect(_on_room_open)
 	steam.found.connect(_on_room_found)
 	steam.failed.connect(func(text): leave(text))
+	things = Things.new()
+	things.name = "Things"
+	things.main = self
+	add_child(things)
+	gear = Gear.new()
+	gear.name = "Gear"
+	gear.main = self
+	add_child(gear)
+	fear = Fear.new()
+	fear.name = "Fear"
+	fear.main = self
+	add_child(fear)
+	work = Work.new()
+	work.name = "Work"
+	work.main = self
+	add_child(work)
+	other = Other.new()
+	other.name = "Other"
+	other.main = self
+	add_child(other)
+	acoustics = Acoustics.new()
+	acoustics.name = "Acoustics"
+	acoustics.main = self
+	add_child(acoustics)
+	score = Score.new()
+	score.name = "Score"
+	score.main = self
+	add_child(score)
+	story = Story.new()
+	story.name = "Story"
+	story.main = self
+	add_child(story)
 	ui = UI.new()
 	ui.name = "UI"
 	ui.main = self
@@ -141,9 +203,9 @@ func _ready() -> void:
 func _setup_input() -> void:
 	var keys := {
 		"forward": KEY_W, "back": KEY_S, "left": KEY_A, "right": KEY_D,
-		"run": KEY_SHIFT, "crouch": KEY_CTRL, "use": KEY_E, "shout": KEY_V,
+		"run": KEY_SHIFT, "crouch": KEY_CTRL, "use": KEY_E, "shout": KEY_V, "torch": KEY_F, "journal": KEY_J, "plan": KEY_TAB, "listen": KEY_Q, "give": KEY_G,
 		"jump": KEY_SPACE, "mic_mute": KEY_M, "talk": KEY_T, "signal": KEY_R,
-		"ch0": KEY_0, "ch1": KEY_1, "ch2": KEY_2, "ch3": KEY_3, "ch4": KEY_4, "ch5": KEY_5,
+		"ch0": KEY_0, "ch1": KEY_1, "ch2": KEY_2, "ch3": KEY_3, "ch4": KEY_4, "ch5": KEY_5, "ch6": KEY_6,
 	}
 	for action in keys:
 		if InputMap.has_action(action):
@@ -152,6 +214,11 @@ func _setup_input() -> void:
 		var ev := InputEventKey.new()
 		ev.physical_keycode = keys[action]
 		InputMap.action_add_event(action, ev)
+	if not InputMap.has_action("throw"):
+		InputMap.add_action("throw")
+		var click := InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		InputMap.action_add_event("throw", click)
 
 
 func _setup_audio() -> void:
@@ -198,6 +265,23 @@ func _set_bus(bus_name: String, v: float) -> void:
 		AudioServer.set_bus_volume_db(i, linear_to_db(maxf(v, 0.0001)))
 
 
+# --- Полный экран: F11 или Alt+Enter ---------------------------------------
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and (event.keycode == KEY_F11 or event.keycode == KEY_ENTER and event.alt_pressed):
+		set_fullscreen(not is_fullscreen())
+		save_settings()
+		get_viewport().set_input_as_handled()
+
+
+func is_fullscreen() -> bool:
+	return DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
+
+
+func set_fullscreen(on: bool) -> void:
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if on else DisplayServer.WINDOW_MODE_WINDOWED)
+
+
 # --- Настройки -----------------------------------------------------------
 
 func load_settings() -> void:
@@ -205,6 +289,10 @@ func load_settings() -> void:
 	if settings_path == "" or c.load(settings_path) != OK:
 		return
 	last_ip = c.get_value("player", "ip", "")
+	if c.get_value("video", "fullscreen", false):
+		set_fullscreen(true)
+	sway = c.get_value("video", "sway", sway)
+	quality = c.get_value("video", "quality", quality)
 	volume = c.get_value("audio", "game", volume)
 	voice_volume = c.get_value("audio", "voice", voice_volume)
 	mic.threshold_db = c.get_value("mic", "threshold", mic.threshold_db)
@@ -223,6 +311,9 @@ func save_settings() -> void:
 		return
 	var c := ConfigFile.new()
 	c.set_value("player", "ip", last_ip)
+	c.set_value("video", "fullscreen", is_fullscreen())
+	c.set_value("video", "sway", sway)
+	c.set_value("video", "quality", quality)
 	c.set_value("audio", "game", volume)
 	c.set_value("audio", "voice", voice_volume)
 	c.set_value("mic", "threshold", mic.threshold_db)
@@ -247,6 +338,7 @@ static func voice_radius(loud: float) -> float:
 
 func _on_my_voice(data: PackedByteArray, loud: float) -> void:
 	_phrase.append(data)
+	_phrase_sum += loud
 	_voice_n += 1
 	if hear_myself:
 		_voice_of(0).receive(_voice_n, data, 45.0, VoiceOut.FLAT)
@@ -275,7 +367,7 @@ func voice_route(from: Node3D, to: Node3D, loud: float) -> int:
 		var best := -1
 		var near := SPEAKER_RADIUS
 		for i in _speakers_of(from.radio):
-			var d: float = to.global_position.distance_to(World.Camp.SPEAKERS[i])
+			var d: float = to.global_position.distance_to(world.Camp.SPEAKERS[i])
 			if d < near:
 				near = d
 				best = i + 1
@@ -287,7 +379,7 @@ func voice_route(from: Node3D, to: Node3D, loud: float) -> int:
 		return 0
 	if to.radio > 0:
 		for i in _speakers_of(to.radio):
-			if from.global_position.distance_to(World.Camp.SPEAKERS[i]) <= radius + 8.0:
+			if from.global_position.distance_to(world.Camp.SPEAKERS[i]) <= radius + 8.0:
 				return VIA_HEADPHONES
 	return -1
 
@@ -309,7 +401,7 @@ func _voice(n: int, data: PackedByteArray, via: int) -> void:
 	elif via == VIA_HEADPHONES:
 		out.receive(n, data, 45.0, VoiceOut.HEADPHONES)
 	elif via >= 1 and via <= 4:
-		out.speaker_at = World.Camp.SPEAKERS[via - 1] + Vector3.UP * 5.2
+		out.speaker_at = world.Camp.SPEAKERS[via - 1] + Vector3.UP * 5.2
 		out.receive(n, data, SPEAKER_RADIUS, VoiceOut.SPEAKER)
 	else:
 		out.receive(n, data, voice_radius(Codec.loudness_of(data)), VoiceOut.WORLD)
@@ -354,12 +446,34 @@ func _process(delta: float) -> void:
 # Каждый хранит свои фразы у себя в памяти и отдаёт одну, когда хост попросит.
 # На диск ничего не пишется, после выхода из игры всё забывается.
 
+## Чистая недавняя фраза: не слишком длинная, громкая и ещё не звучавшая.
+func good_phrase() -> Array:
+	var best := []
+	var top := -1.0
+	for i in _phrases.size():
+		var f: Array = _phrases[i]
+		if f.size() > 100:
+			continue
+		var v: float = _phrase_loud[i] if i < _phrase_loud.size() else 0.3
+		v = v * randf_range(0.7, 1.3) - (0.5 if _phrase_used.has(f.hash()) else 0.0)
+		if v > top:
+			top = v
+			best = f
+	if best.size():
+		_phrase_used[best.hash()] = true
+	return best
+
+
 func _keep_phrase() -> void:
 	if _phrase.size() >= 25:                  # короче полсекунды это не слова
 		_phrases.append(_phrase.slice(0, 124))
+		_phrase_loud.append(_phrase_sum / _phrase.size())
+		if _phrase_loud.size() > PHRASES:
+			_phrase_loud.pop_front()
 		if _phrases.size() > PHRASES:
 			_phrases.pop_front()
 	_phrase = []
+	_phrase_sum = 0.0
 
 
 ## Хост: пусть монстр скажет что-нибудь голосом этого игрока.
@@ -417,7 +531,7 @@ func _lend_voice_step(delta: float) -> void:
 func _ghost_voice(data: PackedByteArray, speaker: int, wave: bool) -> void:
 	if not playing or not Codec.is_valid(data) or speaker < 0 or speaker > 3:
 		return
-	var at: Vector3 = World.Camp.SPEAKERS[speaker] + Vector3.UP * 5.2
+	var at: Vector3 = world.Camp.SPEAKERS[speaker] + Vector3.UP * 5.2
 	var out := _voice_of(GHOST_VOICE)
 	out.keep_all = true
 	out.speaker_at = at
@@ -494,7 +608,7 @@ func host_game(lan := false) -> void:
 		steam.open_room(MAX_PLAYERS)
 		return
 	var peer := ENetMultiplayerPeer.new()
-	if peer.create_server(PORT, MAX_PLAYERS - 1) != OK:
+	if peer.create_server(port, MAX_PLAYERS - 1) != OK:
 		ui.show_menu("Не удалось создать игру: порт %d занят" % PORT)
 		return
 	_on_room_open(peer, "")
@@ -513,7 +627,7 @@ func join_game(text: String) -> void:
 	text = text.replace(" ", "")
 	if text.contains("."):
 		var peer := ENetMultiplayerPeer.new()
-		if peer.create_client(text, PORT) != OK:
+		if peer.create_client(text, port) != OK:
 			ui.show_menu("Неправильный адрес")
 			return
 		leave("Подключаюсь к %s..." % text)
@@ -576,6 +690,9 @@ func _on_peer_left(id: int) -> void:
 	if players.has(id):
 		players[id].queue_free()
 		players.erase(id)
+	if playing and story.active:
+		things.peer_left(id)
+		gear.peer_left(id)
 	if not playing:
 		ui.refresh_lobby()
 	elif multiplayer.is_server():
@@ -620,21 +737,25 @@ func start_match() -> void:
 		return
 	multiplayer.multiplayer_peer.refuse_new_connections = true
 	steam.set_open(false)
-	_start.rpc(randi(), names, campaign.saved)
+	_start.rpc(randi(), names, campaign.saved, mode)
 
 
 @rpc("authority", "call_local", "reliable")
-func _start(world_seed: int, all_names: Dictionary, new_progress: Array) -> void:
+func _start(world_seed: int, all_names: Dictionary, new_progress: Array, new_mode := "camp") -> void:
 	_clear_match()
+	mode = new_mode
 	progress = new_progress.duplicate()
-	finale = Campaign.is_finale(progress)
+	finale = mode == "camp" and Campaign.is_finale(progress)
 	last_loss = -1
 	_called_id = 0
 	names = all_names
-	world = World.new()
+	world = StationWorld.new() if mode == "story" else World.new()
 	world.name = "World"
+	if mode == "story":
+		world.main = self
 	add_child(world)
 	world.build(world_seed, progress)
+	Graphics.apply(self)
 	called = false
 	board_read = false
 	found.clear()
@@ -662,7 +783,7 @@ func _start(world_seed: int, all_names: Dictionary, new_progress: Array) -> void
 		p.index = i
 		p.player_name = names[ids[i]]
 		world.add_child(p)
-		p.global_position = World.SPAWN + Vector3((i - 1.5) * 1.6, 0.1, 0)
+		p.global_position = world.spawn + place_in_row(i)
 		players[ids[i]] = p
 	monster = Monster.new()
 	monster.main = self
@@ -674,10 +795,26 @@ func _start(world_seed: int, all_names: Dictionary, new_progress: Array) -> void
 	director = Director.new(self) if multiplayer.is_server() else null
 	playing = true
 	ui.show_game()
+	if mode == "story":
+		rule = ""
+		story.begin()
+
+
+## Кто где стоит в строю: по четыре в ряд, сколько бы ни пришло.
+static func place_in_row(i: int) -> Vector3:
+	return Vector3((i % 4 - 1.5) * 1.3, 0.1, -(i / 4) * 1.4)
 
 
 func _clear_match() -> void:
 	playing = false
+	if story:
+		story.stop()
+		things.clear()
+		gear.clear()
+		fear.clear()
+		other.clear()
+		work.clear()
+		score.clear()
 	players.clear()
 	monster = null
 	quiet = null
@@ -719,6 +856,8 @@ func _end(escaped: int, total: int, loss: int, new_progress: Array) -> void:
 ## Решает, что уже умеет приходить: с 1 он зовёт голосами, с 2 выходит Тихий.
 ## Слух и погони от номера ночи не зависят, иначе поздние ночи не пройти.
 func level() -> int:
+	if story.active:
+		return story.level()
 	return mini(round + Campaign.stage(progress), 3)
 
 
@@ -735,6 +874,8 @@ func local_player() -> Node:
 
 ## 0 = день, 1 = глубокая ночь
 func night_factor() -> float:
+	if story.active:
+		return story.dark
 	var t := fmod(clock, CYCLE)
 	if t < DAY:
 		return 0.0
@@ -750,6 +891,11 @@ func _physics_process(delta: float) -> void:
 		return
 	clock += delta
 	world.set_night(night_factor())
+	if story.active:
+		world.dread = monster.global_position if monster.visible else Vector3(0, -999, 0)
+		if multiplayer.is_server():
+			story.tick(delta)
+		return
 	if not multiplayer.is_server():
 		return
 	_tick += delta
@@ -814,8 +960,8 @@ func _noise(pos: Vector3, radius: float, kind: int) -> void:
 	world.add_wave(pos, radius, kind)
 	if kind == Kind.STEP or kind == Kind.VOICE or kind == Kind.MONSTER:
 		ui.radio.add_sound(pos, radius)
-	if multiplayer.is_server() and (kind == Kind.STEP or kind == Kind.VOICE):
-		monster.hear(pos, radius)
+	if multiplayer.is_server() and (kind == Kind.STEP or kind == Kind.VOICE or kind == Kind.IMPACT):
+		monster.hear(pos, radius * (world.quieted() if story.active else 1.0))
 		if kind == Kind.VOICE:
 			quiet.heard(_sender(), pos, radius)
 			_check_called(_sender())
@@ -882,6 +1028,8 @@ func missing() -> Dictionary:
 
 ## Что делать сейчас, одной строкой.
 func objective() -> String:
+	if story.active:
+		return story.goal()
 	if is_over():
 		return "Перекличка окончена. Идите домой, на север"
 	if answered:
@@ -1098,7 +1246,7 @@ func set_radio(channel: int) -> void:
 ## Голос диктора звучит у столбов: там же его слышит и монстр.
 func speaker_noise(channel: int, loud: float) -> void:
 	for i in _speakers_of(channel):
-		make_noise(World.Camp.SPEAKERS[i] + Vector3.UP * 5.2, maxf(28.0, voice_radius(loud) * 1.3), Kind.VOICE)
+		make_noise(world.Camp.SPEAKERS[i] + Vector3.UP * 5.2, maxf(28.0, voice_radius(loud) * 1.3), Kind.VOICE)
 
 
 @rpc("any_peer", "call_local", "reliable")
@@ -1121,13 +1269,13 @@ func _signal_go(i: int) -> void:
 		return
 	world.speak_at(i, "start")
 	if multiplayer.is_server():
-		monster.hear(World.Camp.SPEAKERS[i], SPEAKER_RADIUS)
+		monster.hear(world.Camp.SPEAKERS[i], SPEAKER_RADIUS)
 
 
 ## Монстр дошёл до столба, а там никого: срывает громкоговоритель.
 func check_speaker(goal: Vector3) -> void:
-	for i in 4:
-		var at: Vector3 = World.Camp.SPEAKERS[i]
+	for i in world.Camp.SPEAKERS.size():
+		var at: Vector3 = world.Camp.SPEAKERS[i]
 		if Vector2(goal.x - at.x, goal.z - at.z).length() < 2.0 and not is_broken(i):
 			_break_speaker.rpc(i, clock + BROKEN_TIME)
 
@@ -1136,7 +1284,7 @@ func check_speaker(goal: Vector3) -> void:
 func _break_speaker(i: int, until: float) -> void:
 	broken_until[i] = until
 	if playing:
-		world.add_wave(World.Camp.SPEAKERS[i] + Vector3.UP * 5.0, 20.0, Kind.MONSTER)
+		world.add_wave(world.Camp.SPEAKERS[i] + Vector3.UP * 5.0, 20.0, Kind.MONSTER)
 		if local_player() and local_player().radio >= 0:
 			ui.flash("Он сорвал громкоговоритель %d" % (i + 1))
 
@@ -1182,6 +1330,8 @@ func catch_player(id: int, bed := -1) -> void:
 
 ## Один играешь: будить некому, поэтому на одну попытку больше.
 func max_strikes() -> int:
+	if story.active:
+		return 999                        # в сюжете поймали: полежал и встал
 	return MAX_STRIKES + (1 if names.size() == 1 else 0)
 
 
@@ -1193,6 +1343,8 @@ func free_bed() -> int:
 
 ## Может ли встать сам: только когда больше некому прийти.
 func can_wake_alone(p: Node) -> bool:
+	if story.active and p.downed and p.down_time > Other.ALONE_AFTER:      # друзья не дошли: вернётся сам
+		return true
 	return p.downed and not p.is_lost() and not players.values().any(func(o): return o.is_active() or o.carried)
 
 
@@ -1207,7 +1359,13 @@ func request_wake() -> void:
 func _set_downed(id: int, value: bool, bed: int) -> void:
 	if not players.has(id):
 		return
+	var from: Vector3 = players[id].global_position
 	players[id].set_downed(value, bed)
+	if story.active and id == multiplayer.get_unique_id():
+		if value:
+			other.enter(from)
+		else:
+			other.leave()
 	var who: String = names.get(id, "?")
 	if not value:
 		ui.flash("%s снова на ногах" % who)

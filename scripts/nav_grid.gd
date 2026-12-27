@@ -27,6 +27,43 @@ func block_rect(r: Rect2) -> void:
 				_grid.set_point_solid(Vector2i(x, y))
 
 
+## Распахнутая створка торчит в проход: пока открыта, её обходят. У закрытой клетки снова свободны, дверь ведь откроют.
+var _leaves := {}
+
+
+func leaf(id: int, open: bool, a := Vector2.ZERO, b := Vector2.ZERO) -> void:
+	for c: Vector2i in _leaves.get(id, []):
+		_grid.set_point_solid(c, false)
+	_leaves.erase(id)
+	if not open:
+		return
+	var mine: Array[Vector2i] = []
+	var from := Vector2i(((a.min(b) - Vector2.ONE) / CELL).floor())
+	var to := Vector2i(((a.max(b) + Vector2.ONE) / CELL).ceil())
+	for x in range(from.x, to.x):
+		for y in range(from.y, to.y):
+			var c := Vector2i(x, y)
+			var p := (Vector2(c) + Vector2.ONE * 0.5) * CELL
+			if _grid.is_in_boundsv(c) and not _grid.is_point_solid(c) and Geometry2D.get_closest_point_to_segment(p, a, b).distance_to(p) < 0.40:
+				_grid.set_point_solid(c)
+				mine.append(c)
+	_leaves[id] = mine
+
+
+## Повёрнутый предмет: занимаем только то, что под ним.
+func block_turned(t: Transform3D, box: AABB) -> void:
+	var world := t * box
+	var back := t.affine_inverse()
+	var a := Vector2i(((Vector2(world.position.x, world.position.z) - Vector2.ONE * BODY) / CELL).floor())
+	var b := Vector2i(((Vector2(world.end.x, world.end.z) + Vector2.ONE * BODY) / CELL).ceil())
+	for x in range(maxi(a.x, -_half), mini(b.x, _half)):
+		for y in range(maxi(a.y, -_half), mini(b.y, _half)):
+			var p := back * Vector3((x + 0.5) * CELL, world.get_center().y, (y + 0.5) * CELL)
+			var near := Vector2(clampf(p.x, box.position.x, box.end.x), clampf(p.z, box.position.z, box.end.z))
+			if near.distance_to(Vector2(p.x, p.z)) < BODY:
+				_grid.set_point_solid(Vector2i(x, y))
+
+
 func block_circle(center: Vector2, radius: float) -> void:
 	radius += BODY
 	var a := Vector2i(((center - Vector2.ONE * radius) / CELL).floor())

@@ -8,6 +8,7 @@ uniform int wave_count = 0;
 uniform vec4 waves[32];
 uniform vec4 wave_colors[32];
 uniform float strength = 0.0;
+uniform float glow = 0.0;          // для испуга: видно и без волны
 uniform float fog_density = 0.1;
 varying vec3 world;
 
@@ -35,5 +36,5 @@ void fragment() {
 	vec3 red = vec3(1.0, 0.07, 0.04) * (0.05 + bright * 2.6) + vec3(0.5, 0.4, 0.35) * bright * bright * 1.6;
 	// Ночной туман чёрный и съел бы свечение, поэтому добавляем обратно
 	float back = exp(min(length(VERTEX) * fog_density, 3.5));
-	EMISSION = red * shape * min(lit, 1.6) * strength * back;
+	EMISSION = red * shape * min(lit, 1.6) * strength * back + c * vec3(1.1, 0.75, 0.62) * (0.35 + 0.65 * abs(NORMAL.z)) * glow;
 }

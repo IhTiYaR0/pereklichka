@@ -5,6 +5,17 @@ const MicMeter = preload("res://scripts/mic_meter.gd")
 const RadioPanel = preload("res://scripts/radio_panel.gd")
 
 var main: Node
+var _marker: Label
+var _black: ColorRect
+var _book: Control
+var _pages := {}
+var _page := "Задание"
+var _paper: Control
+var _paper_title: Label
+var _paper_text: Label
+var _news: Label
+var _news_time := 0.0
+const CONTROLS := "W A S D          идти\nShift              бежать (громко)\nCtrl               красться (бесшумно)\nПробел           прыгнуть\nE                   взять, открыть, прочитать, поставить\nдержать E + мышь   крутить, тянуть, качать, лить\nЛКМ              бросить то, что в руках\nShift + E        распахнуть дверь с грохотом\nF                   фонарь, лампа. В темноте без лампы: короткая вспышка\nJ                    этот справочник\nM                  выключить микрофон\nF11                полный экран\nEsc                пауза"
 var _menu_progress: Label
 var _squad: Control
 var _squad_from: Control
@@ -51,12 +62,18 @@ func _ready() -> void:
 	_back.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(_back)
 	_build_hud()
+	_black = ColorRect.new()
+	_black.color = Color(0, 0, 0, 0)
+	_black.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_black.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_black)
 	_build_menu()
 	_build_lobby()
 	_build_pause()
 	_build_end()
 	_build_settings()
 	_build_squad()
+	_build_book()
 	show_menu()
 
 
@@ -117,8 +134,168 @@ func _bar(parent: Node, color: Color) -> ProgressBar:
 	return b
 
 
+## Метка нужного места прямо на экране. За спиной прижимается к краю.
+func _mark(p: Node3D) -> void:
+	var at: Vector3 = main.story.target() if main.story.active else Vector3.INF
+	_marker.visible = at != Vector3.INF and p.camera != null and not p.downed
+	if not _marker.visible:
+		return
+	var d: float = p.global_position.distance_to(at * Vector3(1, 0, 1))
+	var screen := get_viewport().get_visible_rect().size
+	var pos: Vector2 = p.camera.unproject_position(at + Vector3.UP * 0.4)
+	if p.camera.is_position_behind(at):
+		pos = Vector2(screen.x - pos.x, screen.y * 0.6)
+		pos.x = 40.0 if pos.x < screen.x / 2.0 else screen.x - 40.0
+	pos = pos.clamp(Vector2(60, 130), screen - Vector2(60, 110))
+	_marker.text = "◆\n%d м" % roundi(d)
+	_marker.modulate.a = clampf((d - 2.5) / 3.0, 0.0, 0.85)
+	_marker.position = pos - _marker.size / 2.0
+
+
+## Чёрный экран, который рассеивается.
+func fade(sec: float) -> void:
+	_black.color.a = 1.0
+	create_tween().tween_property(_black, "color:a", 0.0, sec)
+
+
+func fade_out(sec: float) -> void:
+	create_tween().tween_property(_black, "color:a", 1.0, sec)
+
+
+func show_story_end() -> void:
+	_only(_end)
+	_black.color.a = 0.0
+	_back.visible = true
+	_end_label.text = "Уровень 1 пройден\n\nВ машине вас было %d. Вера слышала %d.\nКто ехал с вами?\n\nПродолжение внизу: жилой уровень" % [main.names.size(), main.names.size() + 1]
+	_end_button.visible = multiplayer.is_server()
+
+
+# --- Справочник: что делать, что известно, что нашли, как играть -------------
+
+func _build_book() -> void:
+	_book = Control.new()
+	_book.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_book.visible = false
+	add_child(_book)
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.55)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_book.add_child(dim)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_book.add_child(center)
+	var sheet := PanelContainer.new()
+	sheet.add_theme_stylebox_override("panel", _paper_box())
+	center.add_child(sheet)
+	var box := VBoxContainer.new()
+	box.custom_minimum_size = Vector2(760, 500)
+	box.add_theme_constant_override("separation", 14)
+	sheet.add_child(box)
+	_ink(box, "СПРАВОЧНИК СПАСАТЕЛЯ", 26).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var tabs := HBoxContainer.new()
+	tabs.alignment = BoxContainer.ALIGNMENT_CENTER
+	tabs.add_theme_constant_override("separation", 8)
+	box.add_child(tabs)
+	for name_ in ["Задание", "Что известно", "Записки", "Управление"]:
+		var b := Button.new()
+		b.text = name_
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(150, 36)
+		b.pressed.connect(func(): _page = name_; _fill_book())
+		tabs.add_child(b)
+		_pages[name_] = b
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(scroll)
+	var text := _ink(scroll, "", 18)
+	text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_pages["text"] = text
+	_ink(box, "J: закрыть", 14).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	# Записка крупно
+	_paper = CenterContainer.new()
+	_paper.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_paper.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_paper.visible = false
+	add_child(_paper)
+	var note := PanelContainer.new()
+	note.add_theme_stylebox_override("panel", _paper_box())
+	note.rotation = -0.02
+	_paper.add_child(note)
+	var inner := VBoxContainer.new()
+	inner.custom_minimum_size.x = 460
+	inner.add_theme_constant_override("separation", 14)
+	note.add_child(inner)
+	_paper_title = _ink(inner, "", 22)
+	_paper_text = _ink(inner, "", 18)
+	_paper_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ink(inner, "E: убрать в справочник", 13)
+	_news = _label(_hud, "", 15)
+	_news.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 22)
+	_news.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_news.modulate = Color(1.0, 0.9, 0.65, 0.0)
+	_news.text = "Новое в справочнике   [J]"
+
+
+func _paper_box() -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = Color(0.80, 0.75, 0.62)
+	s.border_color = Color(0.45, 0.38, 0.26)
+	s.set_border_width_all(2)
+	s.set_content_margin_all(30)
+	s.shadow_color = Color(0, 0, 0, 0.6)
+	s.shadow_size = 24
+	return s
+
+
+func _ink(parent: Node, text: String, size: int) -> Label:
+	var l := _label(parent, text, size)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	l.add_theme_color_override("font_color", Color(0.13, 0.1, 0.07))
+	return l
+
+
+func journal_news() -> void:
+	_news_time = 6.0
+
+
+func show_note(note: Dictionary) -> void:
+	_paper_title.text = note.title
+	_paper_text.text = note.text
+	_paper.visible = true
+
+
+func _toggle_book() -> void:
+	_book.visible = not _book.visible
+	_paper.visible = false
+	_news_time = 0.0
+	if _book.visible:
+		_fill_book()
+	_set_controls(not _book.visible)
+
+
+func _fill_book() -> void:
+	for name_ in ["Задание", "Что известно", "Записки", "Управление"]:
+		_pages[name_].disabled = name_ == _page
+	var text := ""
+	match _page:
+		"Задание": text = main.story.journal_tasks()
+		"Что известно": text = main.story.journal_facts()
+		"Записки":
+			for i in main.things.read:
+				var n: Dictionary = main.things.notes[i]
+				text += "— %s —\n%s\n\n\n" % [n.title, n.text]
+			if text == "":
+				text = "Пока ничего не нашли. На станции остались записи бригады, их можно читать."
+			else:
+				text = "Нашли %d из %d\n\n" % [main.things.read.size(), main.things.notes.size()] + text
+		"Управление": text = CONTROLS
+	_pages["text"].text = text
+
+
 func _build_menu() -> void:
-	var box := _panel("ПЕРЕКЛИЧКА")
+	var box := _panel("СКВАЖИНА")
 	_menu = _root_of(box)
 	_menu_progress = _label(box, "", 15)
 	_button(box, "Играть одному", func(): _remember_address(); main.play_solo())
@@ -133,11 +310,12 @@ func _build_menu() -> void:
 	_ip_edit.text_submitted.connect(func(_t): _on_join())
 	_button(row, "Войти", _on_join)
 	_button(box, "Без Steam, в одной сети", func(): _remember_address(); main.host_game(true))
-	_button(box, "Отряд", func(): _open_squad(_menu))
 	_button(box, "Звук и голос", func(): _remember_address(); _open_settings(_menu))
 	_status = _label(box, "")
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_button(box, "Выход", func(): get_tree().quit())
+	_label(box, "Голоса: ElevenLabs (elevenlabs.io). Некоммерческая игра", 12)
+	_label(box, "F11: полный экран", 13)
 
 
 func _remember_address() -> void:
@@ -157,7 +335,6 @@ func _build_lobby() -> void:
 	_code_label = _label(box, "", 34)
 	_copy_button = _button(box, "Скопировать код", func(): DisplayServer.clipboard_set(main.room_code))
 	_lobby_list = _label(box, "", 18)
-	_button(box, "Отряд", func(): _open_squad(_lobby))
 	_button(box, "Звук и голос", func(): _open_settings(_lobby))
 	_start_button = _button(box, "Начать", func(): main.start_match())
 	_button(box, "Выйти", func(): main.leave())
@@ -201,6 +378,14 @@ func _build_hud() -> void:
 	bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hud.add_child(bottom)
 	_sub = _label(bottom, "", 24)
+	_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sub.custom_minimum_size.x = 760
+	var dot := preload("res://scripts/crosshair.gd").new()
+	dot.name = "Dot"
+	dot.main = main
+	_hud.add_child(dot)
+	_marker = _label(_hud, "", 17)
+	_marker.modulate = Color(1.0, 0.86, 0.5)
 	var mid := CenterContainer.new()
 	mid.set_anchors_preset(Control.PRESET_FULL_RECT)
 	mid.offset_top = 160
@@ -210,6 +395,8 @@ func _build_hud() -> void:
 	mid_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	mid.add_child(mid_box)
 	_hint = _label(mid_box, "", 20)
+	_hint.add_theme_constant_override("outline_size", 7)      # видно и на белой двери
+	_hint.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.75))
 	_revive = _bar(mid_box, Color(0.4, 0.9, 0.5))
 	var desk := CenterContainer.new()
 	desk.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -240,6 +427,8 @@ func _build_hud() -> void:
 func _only(screen: Control) -> void:
 	_leave_settings()
 	_squad.visible = false
+	_book.visible = false
+	_paper.visible = false
 	for s in [_menu, _lobby, _pause, _end, _hud]:
 		s.visible = s == screen
 	_back.visible = screen == _menu or screen == _lobby
@@ -248,7 +437,7 @@ func _only(screen: Control) -> void:
 
 func show_menu(message := "") -> void:
 	_status.text = message
-	_menu_progress.text = _progress_text(main.campaign.saved)
+	_menu_progress.text = "Станция молчит седьмой день"
 	_only(_menu)
 
 
@@ -259,7 +448,7 @@ func show_lobby() -> void:
 
 
 func refresh_lobby() -> void:
-	var text := "%s\n\n" % _progress_text(main.progress)
+	var text := ""
 	text += "Игроки (%d из %d):\n" % [main.names.size(), main.MAX_PLAYERS]
 	for id in main.names:
 		text += "%s%s\n" % [main.names[id], "   (говорит)" if main.is_speaking(id) else ""]
@@ -287,6 +476,8 @@ func show_game() -> void:
 	radio.clear()
 	show_radio(false)
 	_only(_hud)
+	if main.mode == "story":
+		return
 	flash(main.World.RollCall.STORY[main.Campaign.stage(main.progress)], 10.0)
 
 
@@ -328,14 +519,25 @@ func flash(text: String, sec := 5.0) -> void:
 
 
 ## Слова громкоговорителя внизу экрана.
-func subtitle(text: String, sec: float) -> void:
-	_sub.text = "Громкоговоритель: " + text
+func subtitle(text: String, sec: float, who := "Громкоговоритель") -> void:
+	_sub.text = "%s: %s" % [who, text] if text != "" else ""
 	_sub_time = sec
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not main.playing:
 		return
+	if event.is_action_pressed("journal") and not _pause.visible and main.story.active:
+		_toggle_book()
+		return
+	if event.is_action_pressed("ui_cancel") and (_book.visible or _paper.visible):
+		_book.visible = false
+		_paper.visible = false
+		_set_controls(true)
+		return
+	if _paper.visible and event.is_action_pressed("use"):
+		_paper.visible = false
+		main.fear.note_closed()
 	if event.is_action_pressed("ui_cancel") and _squad.visible:
 		_close_squad()
 	elif event.is_action_pressed("ui_cancel") and _settings.visible:
@@ -366,7 +568,12 @@ func _process(delta: float) -> void:
 	var dirs := ["С", "СЗ", "З", "ЮЗ", "Ю", "ЮВ", "В", "СВ"]
 	var facing: String = dirs[wrapi(roundi(p.rotation.y / (TAU / 8.0)), 0, 8)]
 	_top.text = "%s   |   %s   |   Компас: %s" % [phase, main.world.Camp.place_at(p.global_position), facing]
+	if main.story.active:
+		_top.text = "" if main.world.riding else main.world.Camp.place_at(p.global_position)
 	_goal.text = main.objective()
+	_mark(p)
+	_news_time -= delta
+	_news.modulate.a = clampf(_news_time, 0.0, 1.0)
 	_sub_time -= delta
 	_sub.modulate.a = clampf(_sub_time * 2.0, 0.0, 1.0)
 	if p.is_mute():
@@ -381,10 +588,10 @@ func _process(delta: float) -> void:
 	elif p.downed:
 		if p.is_lost():
 			_hint.text = "Отряд, спать"
-		elif main.can_wake_alone(p):
+		elif main.can_wake_alone(p) or main.other.on:
 			_hint.text = p.hint
 		else:
-			_hint.text = "Ты в кровати, в спальне. Друг должен тебя разбудить.\nОсталось попыток: %d" % (main.max_strikes() - p.strikes)
+			_hint.text = "Ты на койке. Друг должен тебя разбудить" if main.story.active else "Ты в кровати, в спальне. Друг должен тебя разбудить.\nОсталось попыток: %d" % (main.max_strikes() - p.strikes)
 	elif p.carried:
 		_hint.text = "Он несёт тебя в спальню"
 	else:
@@ -499,6 +706,14 @@ func _build_settings() -> void:
 		func(): return main.voice_volume, func(v): main.voice_volume = v)
 	_slider(box, "Громкость игры", 0, 1, 0.01,
 		func(): return main.volume, func(v): main.volume = v)
+	var look := OptionButton.new()
+	for n in main.Graphics.NAMES:
+		look.add_item(n)
+	look.select(main.quality)
+	look.item_selected.connect(func(i): main.quality = i)
+	box.add_child(look)
+	_slider(box, "Покачивание при ходьбе", 0, 1, 0.05,
+		func(): return main.sway, func(v): main.sway = v)
 	_button(box, "Готово", _close_settings)
 	main.mic.calibrated.connect(func(_ok, text): _calib_label.text = text)
 

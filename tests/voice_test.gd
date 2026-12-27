@@ -83,6 +83,7 @@ func _run() -> void:
 	seed(1)
 	main = load("res://scenes/main.tscn").instantiate()
 	main.settings_path = ""
+	main.mode = "camp"
 	root.add_child(main)
 	mic = main.mic
 	mic.set_process(false)

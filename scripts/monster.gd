@@ -11,7 +11,7 @@ const LISTEN_TIME := 0.5     # замер и наклонил голову, пр
 const GRAB_TIME := 1.2
 const GRAB_HIT := 0.95       # на этой секунде жертва падает
 const GRAB_DISTANCE := 1.75  # чтобы лицо оказалось прямо перед игроком
-const CARRY_SPEED := 5.5
+const CARRY_SPEED := 4.8
 const CHASE_LONG := 9.0      # дольше не гонится, выдыхается
 const CALM := 40.0           # передышка после погони или захвата
 const LAKE := Vector3(66, 0, 62)
@@ -236,7 +236,10 @@ func _find_visible() -> Node3D:
 		if not p.is_active() or p.safe > 0.0:
 			continue
 		var d := global_position.distance_to(p.global_position)
-		if d > (sight * 0.6 if p.crouching else sight):
+		var far := sight * 0.6 if p.crouching else sight
+		if main.gear.shines(p.id):                  # огонь в темноте видно издалека
+			far = maxf(far, 13.0)
+		if d > far:
 			continue
 		var ray := PhysicsRayQueryParameters3D.create(
 			global_position + Vector3.UP * 2.0, p.global_position + Vector3.UP * 0.9, 1)
@@ -297,9 +300,9 @@ func _walk(delta: float) -> void:
 	var night: float = main.night_factor()
 	var speed := 0.0
 	match state:
-		State.WANDER: speed = 1.8
-		State.HUNT: speed = lerpf(3.0, 4.2, night)
-		State.CHASE: speed = lerpf(3.8, 4.7, night)
+		State.WANDER: speed = 1.5
+		State.HUNT: speed = lerpf(2.6, 3.6, night)
+		State.CHASE: speed = lerpf(3.4, 4.15, night)
 		State.RETREAT: speed = 5.0
 		State.LEAVE: speed = 0.0 if _gone else 1.7
 		State.CARRY: speed = CARRY_SPEED

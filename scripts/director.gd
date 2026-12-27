@@ -90,7 +90,7 @@ func _call_someone() -> void:
 func _nearest_speaker(p: Node3D) -> int:
 	var best := 0
 	for i in 4:
-		if p.global_position.distance_to(main.World.Camp.SPEAKERS[i]) < p.global_position.distance_to(main.World.Camp.SPEAKERS[best]):
+		if p.global_position.distance_to(main.world.Camp.SPEAKERS[i]) < p.global_position.distance_to(main.world.Camp.SPEAKERS[best]):
 			best = i
 	return best
 

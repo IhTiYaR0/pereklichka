@@ -44,5 +44,7 @@ void fragment() {
 	if (nr.a < 0.02) {
 		sum = vec3(0.0);
 	}
+	// Свои руки и то, что в них, волна не выбеливает
+	sum *= mix(0.14, 1.0, smoothstep(0.55, 1.0, length(view.xyz)));
 	ALBEDO = min(sum * strength, vec3(1.5));
 }

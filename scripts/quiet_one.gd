@@ -75,7 +75,7 @@ func heard(speaker: int, pos: Vector3, radius: float) -> void:
 func _reaches(p: Node3D, pos: Vector3, radius: float) -> bool:
 	if p.global_position.distance_to(pos) <= radius:
 		return true
-	return p.radio > 0 and main._speakers_of(p.radio).any(func(i): return pos.distance_to(main.World.Camp.SPEAKERS[i]) <= radius + 8.0)
+	return p.radio > 0 and main._speakers_of(p.radio).any(func(i): return pos.distance_to(main.world.Camp.SPEAKERS[i]) <= radius + 8.0)
 
 
 func _physics_process(delta: float) -> void:
